@@ -49,3 +49,19 @@ The server exposes 21 read-only operation tools across logical K8s categories. *
 *   Build all: `go build ./...`
 *   Test all: `go test ./... -v`
 *   Run HTTP server locally: `go run .` (Starts on `http://localhost:8080/mcp`)
+
+## New Feature Requests
+
+When the user requests a new feature, **always follow the Feature Development Workflow** defined in `.agents/workflows/feature-development.md`. The workflow covers 5 phases:
+
+1. **Plan** — Write a task plan, get user approval
+2. **Implement** — Code following existing patterns (reference `internal/tools/pods.go`)
+3. **Test** — `go build ./...` → `go vet ./...` → `go test ./... -v -count=1`
+4. **Update Docs** — Update this file (`ANTIGRAVITY.md`), `CLAUDE.md`, and `README.md` with new tools/changes
+5. **Write Memories** — Update the following files:
+   - `ANTIGRAVITY.md` — tool count, capabilities list
+   - `.agents/workflows/` — add or update workflows if a new pattern was introduced
+   - `.agents/workflows/run-tests.md` — if new test commands are needed
+   - `.agents/workflows/add-k8s-tool.md` — if the tool-adding pattern changed
+   - `CLAUDE.md` — mirror doc updates
+   - `.claude/memory/` — update MEMORY.md, architecture.md, patterns.md, testing.md, improvements.md

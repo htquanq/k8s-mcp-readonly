@@ -267,3 +267,20 @@ Optimal call pattern (fewest tokens):
 - [x] Phase 6 — Testing (unit + E2E readonly enforcement)
 - [x] Multi-context support (context param on all tools, list_contexts tool)
 - [x] Phase 7 — CRD support (list_api_groups, list_api_resources, list_custom_resources, get_custom_resource)
+
+## New Feature Requests
+
+When the user requests a new feature, **always follow the Feature Development Workflow** defined in `.claude/skills/feature-development/SKILL.md`. The workflow covers 5 phases:
+
+1. **Plan** — Write a task plan, get user approval
+2. **Implement** — Code following existing patterns (reference `internal/tools/pods.go`)
+3. **Test** — `go build ./...` → `go vet ./...` → `go test ./... -v -count=1`
+4. **Update Docs** — Update this file (`CLAUDE.md`), `ANTIGRAVITY.md`, and `README.md` with new tools/changes
+5. **Write Memories** — Update the following files:
+   - `.claude/memory/MEMORY.md` — tool count, key files
+   - `.claude/memory/architecture.md` — tools list
+   - `.claude/memory/patterns.md` — any new coding patterns
+   - `.claude/memory/testing.md` — test stats
+   - `.claude/memory/improvements.md` — log changes under a new date heading
+   - `ANTIGRAVITY.md` — mirror doc updates
+   - `.agents/workflows/` — add or update workflows if a new pattern was introduced

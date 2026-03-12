@@ -1,0 +1,9 @@
+services:
+  k8s-mcp:
+    build: .
+    ports:
+      - "8181:8080"
+    volumes:
+      - ~/.kube/config:/root/.kube/config:ro
+    environment:
+      - KUBECONFIG=/root/.kube/config

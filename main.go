@@ -12,6 +12,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/vnops/k8s-mcp/internal/httpserver"
 	"github.com/vnops/k8s-mcp/internal/k8s"
+	"github.com/vnops/k8s-mcp/internal/prompts"
 	"github.com/vnops/k8s-mcp/internal/tools"
 )
 
@@ -28,10 +29,12 @@ func main() {
 		"k8s-mcp",
 		version,
 		server.WithToolCapabilities(true),
+		server.WithPromptCapabilities(true),
 		server.WithRecovery(),
 	)
 
 	tools.RegisterAll(mcpServer, factory)
+	prompts.RegisterAll(mcpServer)
 
 	addr := ":8080"
 	if port := os.Getenv("PORT"); port != "" {

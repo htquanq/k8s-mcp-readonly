@@ -7,6 +7,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/vnops/k8s-mcp/internal/k8s"
+	"github.com/vnops/k8s-mcp/internal/prompts"
 	"github.com/vnops/k8s-mcp/internal/tools"
 )
 
@@ -24,10 +25,12 @@ func main() {
 		"k8s-mcp",
 		version,
 		server.WithToolCapabilities(true),
+		server.WithPromptCapabilities(true),
 		server.WithRecovery(),
 	)
 
 	tools.RegisterAll(mcpServer, factory)
+	prompts.RegisterAll(mcpServer)
 
 	if err := server.ServeStdio(mcpServer); err != nil {
 		log.Fatalf("Server failed: %v", err)

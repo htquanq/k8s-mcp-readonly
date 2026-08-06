@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/vnops/k8s-mcp/internal/k8s"
 )
@@ -465,6 +466,168 @@ func TestResolveGVR(t *testing.T) {
 			t.Errorf("expected 'not found' in error, got: %v", err)
 		}
 	})
+}
+
+// --- TestCheckBlockedResource ---
+
+func TestCheckBlockedResource(t *testing.T) {
+	cases := []struct {
+		resource string
+		blocked  bool
+	}{
+		{"secrets", true},
+		{"Secrets", true},
+		{"SECRETS", true},
+		{"SeCrEtS", true},
+		{"certificates", false},
+		{"secret", false}, // singular is not the plural resource name
+	}
+	for _, c := range cases {
+		err := checkBlockedResource(c.resource)
+		if c.blocked && err == nil {
+			t.Errorf("checkBlockedResource(%q) = nil, expected error", c.resource)
+		}
+		if !c.blocked && err != nil {
+			t.Errorf("checkBlockedResource(%q) = %v, expected nil", c.resource, err)
+		}
+	}
+}
+
+// --- TestResolveGVR_SecretsBlocked ---
+
+func TestResolveGVR_SecretsBlocked(t *testing.T) {
+	f := newCRDTestFactory()
+	for _, resource := range []string{"secrets", "Secrets", "SECRETS"} {
+		for _, group := range []string{"", "core"} {
+			_, err := resolveGVR(f, "", resource, group, "")
+			if err == nil {
+				t.Errorf("resolveGVR(resource=%q, group=%q) = nil error, want blocked error", resource, group)
+			} else if !strings.Contains(err.Error(), "not exposed") {
+				t.Errorf("resolveGVR(resource=%q, group=%q) error = %v, want secrets-blocked message", resource, group, err)
+			}
+		}
+	}
+}
+
+// TestResolveGVR_NoBuiltinFallback ensures that when no CRD group matches a
+// plural resource name (e.g. "pods", which only exists in the builtin core
+// group), resolveGVR refuses to fall back to the builtin match instead of
+// erroring. This is the fix for the Secrets bypass: previously an empty
+// crdGVRs list silently fell back to the unfiltered (builtin-inclusive) list.
+func TestResolveGVR_NoBuiltinFallback(t *testing.T) {
+	f := newCRDTestFactory()
+	_, err := resolveGVR(f, "", "pods", "", "")
+	if err == nil {
+		t.Fatal("expected error resolving builtin-only resource via CRD tool, got nil")
+	}
+	if !strings.Contains(err.Error(), "not a CRD") {
+		t.Errorf("expected 'not a CRD' in error, got: %v", err)
+	}
+}
+
+// --- TestListCustomResources_SecretsBlocked ---
+
+func TestListCustomResources_SecretsBlocked(t *testing.T) {
+	f := newCRDTestFactory()
+
+	// Instrument the fake dynamic client to fail the test if any call reaches it.
+	reached := false
+	dynClient, err := f.GetDynamicClient("")
+	if err != nil {
+		t.Fatalf("failed to get dynamic client: %v", err)
+	}
+	if fake, ok := dynClient.(*dynamicfake.FakeDynamicClient); ok {
+		fake.PrependReactor("*", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			reached = true
+			return false, nil, nil
+		})
+	}
+
+	handler := ListCustomResourcesHandler(f)
+
+	cases := []struct {
+		name     string
+		resource string
+		group    string
+	}{
+		{"no group", "secrets", ""},
+		{"empty group explicit", "secrets", ""},
+		{"core group", "secrets", "core"},
+		{"uppercase", "Secrets", ""},
+		{"all caps", "SECRETS", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			result := callTool(t, handler, map[string]any{
+				"namespace": "default",
+				"resource":  c.resource,
+				"group":     c.group,
+			})
+			if !isError(result) {
+				t.Errorf("expected error for resource=%q group=%q, got success", c.resource, c.group)
+			}
+			text := getResultText(t, result)
+			if !strings.Contains(text, "not exposed") {
+				t.Errorf("expected secrets-blocked message, got: %s", text)
+			}
+		})
+	}
+
+	if reached {
+		t.Error("dynamic client was reached — secrets bypass is not closed")
+	}
+}
+
+// --- TestGetCustomResource_SecretsBlocked ---
+
+func TestGetCustomResource_SecretsBlocked(t *testing.T) {
+	f := newCRDTestFactory()
+
+	reached := false
+	dynClient, err := f.GetDynamicClient("")
+	if err != nil {
+		t.Fatalf("failed to get dynamic client: %v", err)
+	}
+	if fake, ok := dynClient.(*dynamicfake.FakeDynamicClient); ok {
+		fake.PrependReactor("*", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			reached = true
+			return false, nil, nil
+		})
+	}
+
+	handler := GetCustomResourceHandler(f)
+
+	cases := []struct {
+		name     string
+		resource string
+		group    string
+	}{
+		{"no group", "secrets", ""},
+		{"core group", "secrets", "core"},
+		{"uppercase", "Secrets", ""},
+		{"all caps", "SECRETS", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			result := callTool(t, handler, map[string]any{
+				"namespace": "default",
+				"resource":  c.resource,
+				"name":      "any-secret",
+				"group":     c.group,
+			})
+			if !isError(result) {
+				t.Errorf("expected error for resource=%q group=%q, got success", c.resource, c.group)
+			}
+			text := getResultText(t, result)
+			if !strings.Contains(text, "not exposed") {
+				t.Errorf("expected secrets-blocked message, got: %s", text)
+			}
+		})
+	}
+
+	if reached {
+		t.Error("dynamic client was reached — secrets bypass is not closed")
+	}
 }
 
 // --- TestStripUnstructuredManagedFields ---

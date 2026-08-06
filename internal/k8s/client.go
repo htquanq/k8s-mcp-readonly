@@ -3,6 +3,7 @@ package k8s
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/client-go/discovery"
@@ -13,6 +14,20 @@ import (
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
 )
+
+// defaultRequestTimeout bounds every K8s API request (typed, dynamic, and
+// discovery clients all share the same rest.Config) so an unresponsive
+// API server can't hang a tool call indefinitely.
+//
+// This is rest.Config.Timeout, which wraps the underlying http.Client and
+// applies to the full request/response cycle — including reading the
+// response body. get_pod_logs uses this same config for its log stream,
+// but it never sets Follow:true and reads through readCappedLogs (capped
+// at ~128KB), so a log fetch normally completes in well under 30s. If a
+// future feature needs to follow logs indefinitely, it must use a
+// separate rest.Config with Timeout unset (or a much higher value) rather
+// than raising this default for every other tool.
+const defaultRequestTimeout = 30 * time.Second
 
 // ClientFactory creates and caches Kubernetes clientsets per context.
 type ClientFactory struct {
@@ -54,6 +69,7 @@ func (f *ClientFactory) getRESTConfig(context string) (*rest.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to load kubeconfig for context %q: %w", context, err)
 	}
+	config.Timeout = defaultRequestTimeout
 
 	f.restConfigs[context] = config
 	return config, nil

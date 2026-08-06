@@ -16,6 +16,7 @@ func ListJobsTool() mcp.Tool {
 		mcp.WithString("context", mcp.Description(contextParamDesc)),
 		mcp.WithString("namespace", mcp.Required(), mcp.Description("Kubernetes namespace")),
 		mcp.WithString("labelSelector", mcp.Description("Label selector (e.g. app=nginx)")),
+		mcp.WithNumber("limit", mcp.Description("Max items to return (default 200)")),
 	)
 }
 
@@ -26,14 +27,17 @@ func ListJobsHandler(factory *k8s.ClientFactory) func(ctx context.Context, req m
 			return errResult, nil
 		}
 
+		limit := getLimit(req)
 		opts := metav1.ListOptions{
 			LabelSelector: req.GetString("labelSelector", ""),
+			Limit:         limit,
 		}
 
 		jobs, err := clientset.BatchV1().Jobs(namespace).List(ctx, opts)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to list jobs: %v", err)), nil
 		}
+		jobs.Items = applyLimit(jobs.Items, limit)
 
 		type jobSummary struct {
 			Name        string `json:"name"`
@@ -96,6 +100,7 @@ func ListCronJobsTool() mcp.Tool {
 		mcp.WithString("context", mcp.Description(contextParamDesc)),
 		mcp.WithString("namespace", mcp.Required(), mcp.Description("Kubernetes namespace")),
 		mcp.WithString("labelSelector", mcp.Description("Label selector (e.g. app=nginx)")),
+		mcp.WithNumber("limit", mcp.Description("Max items to return (default 200)")),
 	)
 }
 
@@ -106,14 +111,17 @@ func ListCronJobsHandler(factory *k8s.ClientFactory) func(ctx context.Context, r
 			return errResult, nil
 		}
 
+		limit := getLimit(req)
 		opts := metav1.ListOptions{
 			LabelSelector: req.GetString("labelSelector", ""),
+			Limit:         limit,
 		}
 
 		cronjobs, err := clientset.BatchV1().CronJobs(namespace).List(ctx, opts)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to list cronjobs: %v", err)), nil
 		}
+		cronjobs.Items = applyLimit(cronjobs.Items, limit)
 
 		type cronSummary struct {
 			Name         string `json:"name"`

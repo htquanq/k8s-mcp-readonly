@@ -20,6 +20,7 @@ func ListPodsTool() mcp.Tool {
 		mcp.WithString("namespace", mcp.Required(), mcp.Description("Kubernetes namespace")),
 		mcp.WithString("labelSelector", mcp.Description("Label selector (e.g. app=nginx)")),
 		mcp.WithString("fieldSelector", mcp.Description("Field selector (e.g. status.phase=Running)")),
+		mcp.WithNumber("limit", mcp.Description("Max items to return (default 200)")),
 	)
 }
 
@@ -30,15 +31,18 @@ func ListPodsHandler(factory *k8s.ClientFactory) func(ctx context.Context, req m
 			return errResult, nil
 		}
 
+		limit := getLimit(req)
 		opts := metav1.ListOptions{
 			LabelSelector: req.GetString("labelSelector", ""),
 			FieldSelector: req.GetString("fieldSelector", ""),
+			Limit:         limit,
 		}
 
 		pods, err := clientset.CoreV1().Pods(namespace).List(ctx, opts)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to list pods: %v", err)), nil
 		}
+		pods.Items = applyLimit(pods.Items, limit)
 
 		type podSummary struct {
 			Name       string   `json:"name"`
@@ -121,6 +125,24 @@ func GetPodLogsTool() mcp.Tool {
 	)
 }
 
+// readCappedLogs reads a pod log stream into a string, capping the amount of
+// memory buffered to maxResponseBytes+1 via io.LimitReader. This guards
+// against OOM from unbounded log streams before truncatedResult() ever sees
+// the data (io.Copy into a strings.Builder would otherwise buffer the full
+// stream first). The +1 lets truncatedResult() detect and flag truncation.
+//
+// On a mid-stream read error, the data buffered so far is still returned
+// alongside the error so callers can surface partial logs instead of
+// discarding them outright.
+func readCappedLogs(stream io.Reader) (string, error) {
+	limited := io.LimitReader(stream, maxResponseBytes+1)
+	var sb strings.Builder
+	if _, err := io.Copy(&sb, limited); err != nil {
+		return sb.String(), err
+	}
+	return sb.String(), nil
+}
+
 func GetPodLogsHandler(factory *k8s.ClientFactory) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		clientset, namespace, name, errResult := requireParams(req, factory, true)
@@ -150,14 +172,18 @@ func GetPodLogsHandler(factory *k8s.ClientFactory) func(ctx context.Context, req
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to get pod logs: %v", err)), nil
 		}
-		defer stream.Close()
+		defer func() { _ = stream.Close() }()
 
-		var sb strings.Builder
-		if _, err := io.Copy(&sb, stream); err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to read log stream: %v", err)), nil
+		logText, err := readCappedLogs(stream)
+		if err != nil {
+			if logText == "" {
+				return mcp.NewToolResultError(fmt.Sprintf("failed to read log stream: %v", err)), nil
+			}
+			// Surface what was captured before the stream failed rather than
+			// discarding it; the error is appended as a trailing notice.
+			logText = fmt.Sprintf("%s\n(partial: log stream read error: %v)", logText, err)
 		}
 
-		logText := sb.String()
 		if logText == "" {
 			logText = "(no logs available)"
 		}

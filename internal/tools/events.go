@@ -16,6 +16,7 @@ func ListEventsTool() mcp.Tool {
 		mcp.WithString("context", mcp.Description(contextParamDesc)),
 		mcp.WithString("namespace", mcp.Required(), mcp.Description("Kubernetes namespace")),
 		mcp.WithString("fieldSelector", mcp.Description("Field selector (e.g. involvedObject.name=my-pod)")),
+		mcp.WithNumber("limit", mcp.Description("Max items to return (default 200)")),
 	)
 }
 
@@ -26,14 +27,17 @@ func ListEventsHandler(factory *k8s.ClientFactory) func(ctx context.Context, req
 			return errResult, nil
 		}
 
+		limit := getLimit(req)
 		opts := metav1.ListOptions{
 			FieldSelector: req.GetString("fieldSelector", ""),
+			Limit:         limit,
 		}
 
 		events, err := clientset.CoreV1().Events(namespace).List(ctx, opts)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to list events: %v", err)), nil
 		}
+		events.Items = applyLimit(events.Items, limit)
 
 		type eventSummary struct {
 			Type           string `json:"type"`
@@ -42,7 +46,7 @@ func ListEventsHandler(factory *k8s.ClientFactory) func(ctx context.Context, req
 			Message        string `json:"message"`
 			Count          int32  `json:"count"`
 			FirstTimestamp string `json:"firstTimestamp"`
-			LastTimestamp   string `json:"lastTimestamp"`
+			LastTimestamp  string `json:"lastTimestamp"`
 		}
 
 		summaries := make([]eventSummary, 0, len(events.Items))

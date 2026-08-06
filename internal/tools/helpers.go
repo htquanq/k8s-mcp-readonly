@@ -7,6 +7,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/vnops/k8s-mcp/internal/k8s"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -79,6 +80,37 @@ func requireParams(req mcp.CallToolRequest, factory *k8s.ClientFactory, needName
 	return client, namespace, "", nil
 }
 
+// defaultListLimit caps unbounded list calls to a single page of results.
+// We intentionally do not follow the Continue token returned alongside
+// Limit — an MCP tool response must stay bounded, and a caller that needs
+// more can narrow the query with a label/field selector.
+const defaultListLimit = 200
+
+// getLimit returns the "limit" param from the request, defaulting to
+// defaultListLimit. Used to set metav1.ListOptions.Limit on list calls.
+// GetInt only substitutes the default when the key is absent, so an explicit
+// non-positive value (e.g. limit=0 or limit=-1) is clamped here too —
+// otherwise ListOptions.Limit=0 means "unbounded" to the API server.
+func getLimit(req mcp.CallToolRequest) int64 {
+	limit := req.GetInt("limit", defaultListLimit)
+	if limit <= 0 {
+		limit = defaultListLimit
+	}
+	return int64(limit)
+}
+
+// applyLimit truncates items to at most limit entries. This backstops the
+// metav1.ListOptions.Limit sent to the API server: a real K8s API server
+// honors Limit, but the fake clientset used in tests does not, so handlers
+// apply this client-side cap too — keeping behavior correct and testable
+// everywhere.
+func applyLimit[T any](items []T, limit int64) []T {
+	if limit > 0 && int64(len(items)) > limit {
+		return items[:limit]
+	}
+	return items
+}
+
 // formatTimestamp formats a time.Time for JSON output.
 // Returns empty string for zero-value timestamps instead of "0001-01-01T00:00:00Z".
 func formatTimestamp(t time.Time) string {
@@ -93,6 +125,15 @@ func stripUnstructuredManagedFields(obj map[string]any) {
 	if metadata, ok := obj["metadata"].(map[string]any); ok {
 		delete(metadata, "managedFields")
 	}
+}
+
+// checkBlockedGVR is the generic-tool counterpart to checkBlockedResource
+// (defined in custom_resources.go, the single source of truth for the
+// secrets denylist — matching is on the plural resource name alone,
+// case-insensitively, which already covers the core/v1 Secrets GVR
+// regardless of how group/version are spelled).
+func checkBlockedGVR(gvr schema.GroupVersionResource) error {
+	return checkBlockedResource(gvr.Resource)
 }
 
 // builtinGroups is the set of core K8s API groups filtered from list_api_groups.

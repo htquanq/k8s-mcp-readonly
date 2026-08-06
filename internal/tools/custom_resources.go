@@ -146,10 +146,35 @@ func ListAPIResourcesHandler(factory *k8s.ClientFactory) func(ctx context.Contex
 
 // --- resolveGVR ---
 
+// blockedCRDResources lists resource names that must never be reachable through
+// the CRD tools, regardless of group/version, because they are explicitly out
+// of scope for this readonly MCP server (see CLAUDE.md: "Secrets remain fully
+// out of scope"). Matching is case-insensitive on the plural resource name.
+var blockedCRDResources = map[string]bool{
+	"secrets": true,
+}
+
+// checkBlockedResource returns an error if resource is on the CRD denylist.
+// This is the single source of truth for the block; callers should invoke it
+// at the earliest possible point (handler entry) as defense in depth, in
+// addition to the check inside resolveGVR.
+func checkBlockedResource(resource string) error {
+	if blockedCRDResources[strings.ToLower(resource)] {
+		return fmt.Errorf("secrets are intentionally not exposed by this MCP server")
+	}
+	return nil
+}
+
 // resolveGVR resolves a plural resource name + optional group/version to a GroupVersionResource.
 // If group is omitted, uses the REST mapper for auto-resolution.
 // If ambiguous, returns an error listing the exact options.
+// Builtin (non-CRD) resources are never resolved here — this function only
+// ever returns GVRs backed by an actual CRD group.
 func resolveGVR(factory *k8s.ClientFactory, ctxName, resource, group, version string) (schema.GroupVersionResource, error) {
+	if err := checkBlockedResource(resource); err != nil {
+		return schema.GroupVersionResource{}, err
+	}
+
 	if group != "" && version != "" {
 		return schema.GroupVersionResource{Group: group, Version: version, Resource: resource}, nil
 	}
@@ -208,19 +233,18 @@ func resolveGVR(factory *k8s.ClientFactory, ctxName, resource, group, version st
 		return crdGVRs[0], nil
 	}
 
-	// If we have CRD matches, prefer those; otherwise fall back to all matches
-	candidates := crdGVRs
-	if len(candidates) == 0 {
-		candidates = gvrs
-	}
-
-	if len(candidates) == 1 {
-		return candidates[0], nil
+	// No CRD match at all — this tool only serves CRDs, never built-in
+	// resources. Do NOT fall back to the unfiltered (builtin-inclusive)
+	// match list: that fallback is what let resource="secrets" reach the
+	// dynamic client via the core v1 group.
+	if len(crdGVRs) == 0 {
+		return schema.GroupVersionResource{}, fmt.Errorf(
+			"resource %q is a built-in Kubernetes resource, not a CRD", resource)
 	}
 
 	// Ambiguous — list options
 	var options []string
-	for _, gvr := range candidates {
+	for _, gvr := range crdGVRs {
 		options = append(options, fmt.Sprintf("group=%s version=%s", gvr.Group, gvr.Version))
 	}
 	return schema.GroupVersionResource{}, fmt.Errorf(
@@ -243,6 +267,7 @@ func ListCustomResourcesTool() mcp.Tool {
 		mcp.WithString("group", mcp.Description("API group (e.g. cert-manager.io). Auto-resolved if omitted.")),
 		mcp.WithString("version", mcp.Description("API version (e.g. v1). Uses preferred version if omitted.")),
 		mcp.WithString("labelSelector", mcp.Description("Label selector (e.g. app=nginx)")),
+		mcp.WithNumber("limit", mcp.Description("Max items to return (default 200)")),
 	)
 }
 
@@ -256,6 +281,9 @@ func ListCustomResourcesHandler(factory *k8s.ClientFactory) func(ctx context.Con
 		resource := req.GetString("resource", "")
 		if resource == "" {
 			return mcp.NewToolResultError("resource is required"), nil
+		}
+		if err := checkBlockedResource(resource); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 		group := req.GetString("group", "")
 		version := req.GetString("version", "")
@@ -271,19 +299,22 @@ func ListCustomResourcesHandler(factory *k8s.ClientFactory) func(ctx context.Con
 			return mcp.NewToolResultError(fmt.Sprintf("failed to get dynamic client: %v", err)), nil
 		}
 
+		limit := getLimit(req)
 		list, err := dynClient.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{
 			LabelSelector: labelSelector,
+			Limit:         limit,
 		})
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to list %s: %v", resource, err)), nil
 		}
+		list.Items = applyLimit(list.Items, limit)
 
 		type crSummary struct {
-			Name       string      `json:"name"`
-			Kind       string      `json:"kind"`
-			APIVersion string      `json:"apiVersion"`
-			Age        string      `json:"age"`
-			Conditions any `json:"conditions,omitempty"`
+			Name       string `json:"name"`
+			Kind       string `json:"kind"`
+			APIVersion string `json:"apiVersion"`
+			Age        string `json:"age"`
+			Conditions any    `json:"conditions,omitempty"`
 		}
 
 		summaries := make([]crSummary, 0, len(list.Items))
@@ -335,6 +366,9 @@ func GetCustomResourceHandler(factory *k8s.ClientFactory) func(ctx context.Conte
 		resource := req.GetString("resource", "")
 		if resource == "" {
 			return mcp.NewToolResultError("resource is required"), nil
+		}
+		if err := checkBlockedResource(resource); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 		name := req.GetString("name", "")
 		if name == "" {

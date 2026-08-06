@@ -5,20 +5,30 @@ package main
 
 import (
 	"log"
+	"log/slog"
+	"net/http"
 	"os"
 
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/vnops/k8s-mcp/internal/httpserver"
 	"github.com/vnops/k8s-mcp/internal/k8s"
 	"github.com/vnops/k8s-mcp/internal/tools"
 )
 
+// version is injected at build time via -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
+	// Structured JSON logs to stderr; stdout is reserved for HTTP/MCP traffic.
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+
 	factory := k8s.NewClientFactory()
 
 	mcpServer := server.NewMCPServer(
 		"k8s-mcp",
-		"1.0.0",
+		version,
 		server.WithToolCapabilities(true),
+		server.WithRecovery(),
 	)
 
 	tools.RegisterAll(mcpServer, factory)
@@ -28,9 +38,11 @@ func main() {
 		addr = ":" + port
 	}
 
-	httpServer := server.NewStreamableHTTPServer(mcpServer)
-	log.Printf("k8s-mcp server starting on %s/mcp", addr)
-	if err := httpServer.Start(addr); err != nil {
+	mcpHTTPHandler := server.NewStreamableHTTPServer(mcpServer)
+	mux := httpserver.NewHandler(mcpHTTPHandler)
+
+	log.Printf("k8s-mcp server (version %s) starting on %s (/mcp, /healthz)", version, addr)
+	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +46,34 @@ func TestAge(t *testing.T) {
 			got := age(tt.created)
 			if got != tt.expected {
 				t.Errorf("age() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestGetLimit(t *testing.T) {
+	newReq := func(args map[string]any) mcp.CallToolRequest {
+		req := mcp.CallToolRequest{}
+		req.Params.Arguments = args
+		return req
+	}
+
+	tests := []struct {
+		name     string
+		args     map[string]any
+		expected int64
+	}{
+		{"absent uses default", map[string]any{}, defaultListLimit},
+		{"zero clamps to default", map[string]any{"limit": float64(0)}, defaultListLimit},
+		{"negative clamps to default", map[string]any{"limit": float64(-1)}, defaultListLimit},
+		{"positive passes through", map[string]any{"limit": float64(5)}, 5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := getLimit(newReq(tt.args))
+			if got != tt.expected {
+				t.Errorf("getLimit() = %d, want %d", got, tt.expected)
 			}
 		})
 	}
@@ -111,6 +140,50 @@ func TestTruncatedResult(t *testing.T) {
 				t.Errorf("found replacement character at position %d — UTF-8 was split", i)
 				break
 			}
+		}
+	})
+}
+
+// FuzzTruncatedResult exercises truncatedResult with arbitrary byte strings
+// (which may or may not be valid UTF-8) to make sure the truncation logic
+// never panics and never leaves an invalid UTF-8 boundary right before the
+// truncation suffix.
+func FuzzTruncatedResult(f *testing.F) {
+	f.Add("")
+	f.Add(strings.Repeat("a", maxResponseBytes))
+	f.Add(strings.Repeat("a", maxResponseBytes-1) + "€bbb")
+	f.Add(strings.Repeat(string([]byte{0x80}), 10)) // lone continuation bytes
+	f.Add(strings.Repeat("a", maxResponseBytes+1000))
+
+	f.Fuzz(func(t *testing.T, text string) {
+		result := truncatedResult(text)
+		if result == nil || len(result.Content) == 0 {
+			t.Fatalf("truncatedResult returned no content for input len %d", len(text))
+		}
+		tc, ok := result.Content[0].(mcp.TextContent)
+		if !ok {
+			t.Fatalf("content is not TextContent: %T", result.Content[0])
+		}
+		if len(text) <= maxResponseBytes && tc.Text != text {
+			t.Errorf("expected passthrough for text under limit, got mutated output")
+		}
+	})
+}
+
+// FuzzAge exercises age() with arbitrary Unix timestamps (including zero,
+// far future, and far past) to ensure it never panics and always returns a
+// non-empty string.
+func FuzzAge(f *testing.F) {
+	f.Add(int64(0))
+	f.Add(time.Now().Unix())
+	f.Add(int64(1 << 40))  // far future
+	f.Add(int64(-1 << 40)) // far past
+	f.Add(int64(-1))
+
+	f.Fuzz(func(t *testing.T, unixSeconds int64) {
+		got := age(time.Unix(unixSeconds, 0))
+		if got == "" {
+			t.Errorf("age() returned empty string for unix time %d", unixSeconds)
 		}
 	})
 }

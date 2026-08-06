@@ -1,9 +1,15 @@
 services:
   k8s-mcp:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-docker}
     ports:
       - "8181:8080"
     volumes:
-      - ~/.kube/config:/root/.kube/config:ro
+      # Mounted under /home/appuser (not /root) since the container runs as
+      # non-root UID 10001; /root is not traversable by that user. Ensure the
+      # host kubeconfig file is readable by UID 10001 (e.g. chmod 644).
+      - ~/.kube/config:/home/appuser/.kube/config:ro
     environment:
-      - KUBECONFIG=/root/.kube/config
+      - KUBECONFIG=/home/appuser/.kube/config

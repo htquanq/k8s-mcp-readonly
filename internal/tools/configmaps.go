@@ -17,6 +17,7 @@ func ListConfigMapsTool() mcp.Tool {
 		mcp.WithString("context", mcp.Description(contextParamDesc)),
 		mcp.WithString("namespace", mcp.Required(), mcp.Description("Kubernetes namespace")),
 		mcp.WithString("labelSelector", mcp.Description("Label selector (e.g. app=nginx)")),
+		mcp.WithNumber("limit", mcp.Description("Max items to return (default 200)")),
 	)
 }
 
@@ -27,14 +28,17 @@ func ListConfigMapsHandler(factory *k8s.ClientFactory) func(ctx context.Context,
 			return errResult, nil
 		}
 
+		limit := getLimit(req)
 		opts := metav1.ListOptions{
 			LabelSelector: req.GetString("labelSelector", ""),
+			Limit:         limit,
 		}
 
 		cms, err := clientset.CoreV1().ConfigMaps(namespace).List(ctx, opts)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to list configmaps: %v", err)), nil
 		}
+		cms.Items = applyLimit(cms.Items, limit)
 
 		type cmSummary struct {
 			Name     string   `json:"name"`

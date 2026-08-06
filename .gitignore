@@ -1,0 +1,15 @@
+# Go compiled binaries
+/k8s-mcp
+/k8s-mcp-stdio
+*.exe
+*.test
+*.out
+
+# IDE
+.idea/
+.vscode/
+
+# OS junk
+.DS_Store
+Thumbs.db
+plans/
